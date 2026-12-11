@@ -139,16 +139,24 @@ impl Master {
     /// Start the daemon: write PID, register signals, spawn worker, monitor.
     ///
     /// Returns [`StartOutcome::Started`] after the monitor loop exits cleanly,
-    /// or [`StartOutcome::AlreadyRunning`] if a live agent already holds the
-    /// PID file.
+    /// or [`StartOutcome::AlreadyRunning`] if another master holds the PID
+    /// lock or a live agent holds the PID file.
     ///
     /// # Errors
     /// Returns an error if PID file read/write or signal registration fails.
     pub fn start(&self) -> std::io::Result<StartOutcome> {
-        // Check if already running.
-        // NOTE: There is an inherent TOCTOU window between the liveness check and
-        // PID file write. File locking (flock) could close this gap but is not
-        // required for the current deployment model.
+        let Some(_lock) = self.pid_file.try_lock()? else {
+            return match self.pid_file.read()? {
+                Some(pid) => {
+                    warn!("Agent is already running (pid {pid})");
+                    Ok(StartOutcome::AlreadyRunning { pid })
+                },
+                None => Err(std::io::Error::other(format!(
+                    "{} is locked by another process",
+                    self.pid_file.lock_path().display()
+                ))),
+            };
+        };
         if let Some(pid) = self.pid_file.running_pid()? {
             warn!("Agent is already running (pid {pid})");
             return Ok(StartOutcome::AlreadyRunning { pid });
@@ -199,8 +207,8 @@ impl Master {
             return Ok(StopOutcome::NotRunning);
         };
 
-        if !is_process_alive(pid) {
-            info!("Agent is not running (pid {pid} not found), cleaning up PID file");
+        if !self.pid_file.is_agent(pid) {
+            info!("Agent is not running (pid {pid} is not a running agent), cleaning up PID file");
             self.pid_file.remove()?;
             return Ok(StopOutcome::NotRunning);
         }
@@ -384,6 +392,8 @@ impl Master {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use crate::daemon::pid_file::FakeAgent;
     use tempfile::TempDir;
 
     type TestTracker =
@@ -399,6 +409,14 @@ mod tests {
             restrict_agent_dir_permissions: false,
         };
         Master::new(config)
+    }
+
+    #[cfg(unix)]
+    fn master_with_live_agent(dir: &TempDir) -> Option<(Master, FakeAgent)> {
+        let master = test_master(dir);
+        let agent = FakeAgent::agent()?;
+        std::fs::write(master.pid_file.path(), agent.pid().to_string()).unwrap();
+        Some((master, agent))
     }
 
     #[cfg(not(target_os = "windows"))]
@@ -418,10 +436,20 @@ mod tests {
     }
 
     #[test]
-    fn status_true_when_pid_file_has_current_pid() {
+    fn status_false_when_pid_file_has_current_pid() {
         let dir = TempDir::new().unwrap();
         let master = test_master(&dir);
         master.pid_file.write().unwrap();
+        assert!(!master.status().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn status_true_when_pid_file_has_live_agent() {
+        let dir = TempDir::new().unwrap();
+        let Some((master, _agent)) = master_with_live_agent(&dir) else {
+            return;
+        };
         assert!(master.status().unwrap());
     }
 
@@ -442,21 +470,67 @@ mod tests {
     }
 
     #[test]
-    fn start_returns_already_running_when_pid_file_live() {
+    fn stop_cleans_pid_file_with_current_pid() {
         let dir = TempDir::new().unwrap();
         let master = test_master(&dir);
         master.pid_file.write().unwrap();
+        assert_eq!(master.stop::<TestTracker>(None).unwrap(), StopOutcome::NotRunning);
+        assert!(!master.pid_file.path().exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stop_does_not_signal_live_non_agent() {
+        let dir = TempDir::new().unwrap();
+        let master = test_master(&dir);
+        let Some(other) = FakeAgent::other() else {
+            return;
+        };
+        std::fs::write(master.pid_file.path(), other.pid().to_string()).unwrap();
+        assert_eq!(master.stop::<TestTracker>(None).unwrap(), StopOutcome::NotRunning);
+        assert!(!master.pid_file.path().exists());
+        assert!(is_process_alive(other.pid()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn start_returns_already_running_when_pid_file_live() {
+        let dir = TempDir::new().unwrap();
+        let Some((master, agent)) = master_with_live_agent(&dir) else {
+            return;
+        };
+        assert_eq!(master.pid_file.running_pid().unwrap(), Some(agent.pid()));
         let outcome = master.start().unwrap();
-        assert_eq!(outcome, StartOutcome::AlreadyRunning { pid: process::id() });
+        assert_eq!(outcome, StartOutcome::AlreadyRunning { pid: agent.pid() });
     }
 
     #[test]
-    fn stop_refuses_during_deployment() {
+    fn start_returns_already_running_when_lock_held() {
         let dir = TempDir::new().unwrap();
         let master = test_master(&dir);
-        // PID file contains current test process PID, so the liveness check passes
-        // and stop() proceeds to the deployment check.
-        master.pid_file.write().unwrap();
+        let _lock = master.pid_file.try_lock().unwrap().unwrap();
+        std::fs::write(master.pid_file.path(), "12345").unwrap();
+        assert!(master.pid_file.try_lock().unwrap().is_none());
+        assert_eq!(master.start().unwrap(), StartOutcome::AlreadyRunning { pid: 12345 });
+    }
+
+    #[test]
+    fn start_fails_when_lock_held_without_pid_file() {
+        let dir = TempDir::new().unwrap();
+        let master = test_master(&dir);
+        let _lock = master.pid_file.try_lock().unwrap().unwrap();
+        assert!(master.pid_file.try_lock().unwrap().is_none());
+        let err = master.start().unwrap_err();
+        assert!(err.to_string().contains("is locked by another process"), "got: {err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stop_refuses_during_deployment() {
+        let dir = TempDir::new().unwrap();
+        let Some((master, _agent)) = master_with_live_agent(&dir) else {
+            return;
+        };
 
         let tracker_dir = dir.path().join("tracker");
         let tracker = TestTracker::new(tracker_dir);
@@ -467,6 +541,7 @@ mod tests {
         assert!(err.to_string().contains("deployment lifecycle event in progress"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn stop_fails_when_tracker_errors() {
         use crate::runtime::deployment_tracker::{ActiveDeployment, DeploymentTrackerError};
@@ -493,9 +568,9 @@ mod tests {
         }
 
         let dir = TempDir::new().unwrap();
-        let master = test_master(&dir);
-        // PID file contains current test process PID, so the liveness check passes.
-        master.pid_file.write().unwrap();
+        let Some((master, _agent)) = master_with_live_agent(&dir) else {
+            return;
+        };
 
         let err = master.stop(Some(&ErrorTracker)).unwrap_err();
         assert!(err.to_string().contains("cannot determine deployment status"));
