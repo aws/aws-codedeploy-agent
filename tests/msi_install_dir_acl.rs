@@ -6,7 +6,9 @@
 //! The model is the one the 1.x MSI shipped with: an Administrators Permission
 //! on the install root, which every subfolder inherits. For an existing tree,
 //! `bin` carries the same Permission, `RestampInstallTreeAcl` re-derives the
-//! inherited ACEs under the root. The MSI is not built by this crate, so this
+//! inherited ACEs under the root, and `ResetInstallRootOwner` and
+//! `ResetBinDirOwner` make Administrators the owner of both folders, since an
+//! owner can always rewrite the ACL. The MSI is not built by this crate, so this
 //! test reads the WiX source and fails the build if any of that is removed or
 //! loosened.
 
@@ -21,6 +23,12 @@ const BIN: &str = "BinDir";
 const ADMINISTRATORS: &str = "Administrators";
 /// Action that re-derives the inherited ACEs under the install root.
 const RESTAMP_ACTION: &str = "RestampInstallTreeAcl";
+/// Actions that make Administrators the owner of the install root and of bin,
+/// with the folder each one targets and the path it passes to icacls.
+const OWNER_ACTIONS: [(&str, &str, &str); 2] = [
+    ("ResetInstallRootOwner", INSTALL_ROOT, "&quot;[INSTALLDIR].&quot;"),
+    ("ResetBinDirOwner", BIN, "&quot;[BinDir].&quot;"),
+];
 /// `BUILTIN\Administrators` and `NT AUTHORITY\SYSTEM`: the only SIDs the
 /// restamp may grant. Spelled as SIDs in the package so the grant does not
 /// depend on the host's language.
@@ -306,6 +314,58 @@ fn no_permission_grants_access_beyond_administrators() {
 
     // Assert
     assert!(others.is_empty(), "unexpected grantees in wix/main.wxs: {others:?}");
+}
+
+#[test]
+fn locked_folders_are_owned_by_administrators() {
+    // Arrange
+    let pkg = main_wxs();
+
+    for (id, folder, target) in OWNER_ACTIONS {
+        // Act
+        let action = pkg.custom_actions.get(id);
+
+        // Assert
+        let action = action.unwrap_or_else(|| panic!("wix/main.wxs must declare {id}"));
+        let get = |key: &str| action.get(key).map(String::as_str).unwrap_or_default();
+        assert_eq!(get("Directory"), folder, "{id} must target {folder}");
+        // Deferred and not impersonated: the owner change runs as LocalSystem.
+        assert_eq!(get("Execute"), "deferred", "{id} must be deferred");
+        assert_eq!(get("Impersonate"), "no", "{id} must not impersonate");
+        // Fail the install rather than leave a folder with its old owner.
+        assert_eq!(get("Return"), "check", "{id} must fail the install on error");
+
+        let command = get("ExeCommand");
+        let expected = format!("icacls.exe&quot; {target} /setowner {ADMINISTRATORS_SID}");
+        // The exact tail pins one name per call (icacls takes one) and an
+        // owner of Administrators, not SYSTEM or a user.
+        assert!(command.ends_with(&expected), "{id} command must end with {expected}: {command}");
+        // icacls /T follows a junction when it recurses.
+        assert!(!command.to_ascii_uppercase().contains("/T"), "{id} must not use /T");
+    }
+}
+
+#[test]
+fn owner_reset_runs_after_the_acl_restamp_and_not_on_uninstall() {
+    // Arrange
+    let pkg = main_wxs();
+    let mut previous = RESTAMP_ACTION;
+
+    for (id, _, _) in OWNER_ACTIONS {
+        // Act
+        let entry = pkg.sequenced.get(id);
+
+        // Assert
+        let (attrs, condition) =
+            entry.unwrap_or_else(|| panic!("{id} must be sequenced in InstallExecuteSequence"));
+        assert_eq!(
+            attrs.get("After").map(String::as_str),
+            Some(previous),
+            "{id} must run after {previous}, once the DACL is back to Administrators and SYSTEM"
+        );
+        assert_eq!(condition, "NOT REMOVE", "{id} must be skipped on uninstall");
+        previous = id;
+    }
 }
 
 #[cfg(test)]
