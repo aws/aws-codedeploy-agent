@@ -1,6 +1,6 @@
 [package]
 name = "codedeploy-commands"
-version = "2.1.4"
+version = "2.1.5"
 edition = "2024"
 rust-version = "1.91"
 publish = false
