@@ -1934,4 +1934,65 @@ s3_download_chunk_size: "16MiB"
         assert_eq!(config.log_dir, PathBuf::from("/var/log/aws/codedeploy-agent/"));
         assert_eq!(config.root_dir, PathBuf::from("/opt/codedeploy-agent/deployment-root"));
     }
+
+    #[tracing_test::traced_test]
+    #[test]
+    fn from_yaml_warns_about_each_unknown_key() {
+        let config =
+            AgentConfig::from_yaml(":children: 4\nwait_between_runs: 3\n", Path::new("agent.yml"))
+                .unwrap();
+        assert_eq!(config.wait_between_runs, 3);
+        assert!(
+            logs_contain("ignoring unknown config key (deprecated or unsupported)"),
+            "an unknown key must be reported so operators see it had no effect"
+        );
+        assert!(logs_contain("children"), "the warning must name the ignored key");
+    }
+
+    #[tracing_test::traced_test]
+    #[test]
+    fn normalize_caps_kill_agent_wait_and_warns() {
+        let mut config = AgentConfig {
+            kill_agent_max_wait_time_seconds: MAX_KILL_AGENT_WAIT_SECONDS + 1,
+            ..AgentConfig::default()
+        };
+        config.normalize();
+        assert_eq!(config.kill_agent_max_wait_time_seconds, MAX_KILL_AGENT_WAIT_SECONDS);
+        assert!(logs_contain("kill_agent_max_wait_time_seconds exceeds maximum, capping"));
+    }
+
+    #[tracing_test::traced_test]
+    #[test]
+    fn normalize_warns_when_clamping_s3_download_settings() {
+        let mut config = AgentConfig {
+            s3_download_max_concurrency: 10_000,
+            s3_download_chunk_size: 512,
+            ..AgentConfig::default()
+        };
+        config.normalize();
+        assert_eq!(config.s3_download_max_concurrency, MAX_S3_DOWNLOAD_MAX_CONCURRENCY);
+        assert_eq!(config.s3_download_chunk_size, MIN_S3_DOWNLOAD_CHUNK_SIZE);
+        assert!(logs_contain("s3_download_max_concurrency out of range"));
+        assert!(logs_contain("s3_download_chunk_size below minimum"));
+    }
+
+    #[test]
+    fn validate_accepts_https_deploy_control_endpoint() {
+        let config = AgentConfig {
+            deploy_control_endpoint: Some("https://codedeploy-commands.example.com".into()),
+            ..AgentConfig::default()
+        };
+        assert!(config.validate(Path::new("agent.yml")).is_ok());
+    }
+
+    #[tracing_test::traced_test]
+    #[test]
+    fn validate_accepts_http_deploy_control_endpoint_with_cleartext_warning() {
+        let config = AgentConfig {
+            deploy_control_endpoint: Some("http://codedeploy-commands.example.com".into()),
+            ..AgentConfig::default()
+        };
+        assert!(config.validate(Path::new("agent.yml")).is_ok());
+        assert!(logs_contain("deploy_control_endpoint uses plaintext HTTP"));
+    }
 }

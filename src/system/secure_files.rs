@@ -383,8 +383,9 @@ pub fn create_dir_secure(path: &Path, mode: u32) -> io::Result<()> {
 
 /// Agent-state file mode for the given `restrict_agent_dir_permissions`
 /// policy: 0644 (world-readable) by default for backwards compatibility, 0600
-/// under opt-in hardening. Applies to the PID file, deployment tracking files,
-/// instruction files, markers, and downloaded bundles.
+/// under opt-in hardening. Applies to the PID file and its lock file,
+/// deployment tracking files, instruction files, markers, and downloaded
+/// bundles.
 #[must_use]
 pub fn agent_file_mode(restrict: bool) -> u32 {
     if restrict { 0o600 } else { 0o644 }

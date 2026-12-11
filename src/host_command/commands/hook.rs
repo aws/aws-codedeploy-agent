@@ -291,7 +291,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let cmd = HookCommand::new(test_archives(&dir), test_mapping());
         let result = cmd.execute("Unknown", &test_spec()).unwrap();
-        assert!(result.is_empty());
+        assert_eq!(result, [] as [std::string::String; 0]);
     }
 
     #[test]
@@ -374,7 +374,7 @@ mod tests {
         fs::write(archive_dir.join("appspec.yml"), "version: 0.0\nos: linux\n").unwrap();
 
         let result = cmd.execute("AfterInstall", &test_spec()).unwrap();
-        assert!(result.is_empty());
+        assert_eq!(result, [] as [std::string::String; 0]);
     }
 
     #[test]

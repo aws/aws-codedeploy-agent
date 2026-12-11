@@ -278,4 +278,22 @@ mod tests {
         let ixn = WireLogInterceptor::new(dir.path(), "codedeploy-agent").unwrap();
         assert_eq!(ixn.name(), "CodeDeployWireLog");
     }
+
+    #[test]
+    fn writer_shifts_existing_chunks_on_each_rotation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = wire_log_path(dir.path(), "codedeploy-agent");
+        let mut w = WireLogWriter::new(path.clone()).unwrap();
+
+        w.write_all(b"first\n").unwrap();
+        w.size = MAX_WIRE_LOG_SIZE;
+        w.write_all(b"second\n").unwrap();
+        w.size = MAX_WIRE_LOG_SIZE;
+        w.write_all(b"third\n").unwrap();
+
+        // The oldest content moved down one chunk per rotation.
+        assert_eq!(std::fs::read_to_string(w.chunk_path(2)).unwrap(), "first\n");
+        assert_eq!(std::fs::read_to_string(w.chunk_path(1)).unwrap(), "second\n");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "third\n");
+    }
 }

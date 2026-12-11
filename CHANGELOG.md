@@ -1,3 +1,33 @@
+## 2.1.5
+
+### Added
+
+* **S3 access point ARNs.** A revision in S3 can be downloaded through an access point ARN, including an S3 on Outposts access point. S3 on Outposts has no FIPS endpoint, so an Outposts ARN fails when FIPS is on.
+
+### Fixed
+
+* **The agent starts after an unclean shutdown.** When the PID in `codedeploy-agent.pid` belonged to another process after a reboot or crash, `start` exited with "Agent is already running" on every boot, and `stop` could signal that process. On Linux and macOS, the agent now checks that the recorded process is the agent before it treats it as running.
+* **`deploy-local` creates destination directories with mode 0755**, as a service deployment does. Previously they were 0750.
+
+### Changed
+
+* A running agent holds a lock on `codedeploy-agent.pid.lock`, next to `codedeploy-agent.pid`. The lock file is mode 0644, or 0600 when `restrict_agent_dir_permissions` is set.
+
+### Security
+
+* Improved file system permissions on the agent installation folder on Windows Server.
+
+## 2.1.4
+
+### Fixed
+
+* **Certificate trust for the CodeDeploy service endpoint.** The agent now trusts the certificate authorities in the host trust store in addition to its bundled public roots, matching what the S3 client already does. Where the service endpoint presents a certificate that chains to a certificate authority held only in the host trust store, the agent previously could not build the chain and the connection failed.
+
+### Security
+
+* Improved file system permissions on the agent installation folder on Windows Server when upgrading from an earlier version.
+* Improved how the agent loads system libraries on Windows Server.
+
 ## 2.1.3
 
 ### Added

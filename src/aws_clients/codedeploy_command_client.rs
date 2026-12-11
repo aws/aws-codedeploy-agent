@@ -835,8 +835,8 @@ mod tests {
         let result = to_aws_credentials(&creds);
         match result {
             Ok(aws_creds) => {
-                assert!(!aws_creds.access_key_id().is_empty());
-                assert!(!aws_creds.secret_access_key().is_empty());
+                assert_ne!(aws_creds.access_key_id(), "");
+                assert_ne!(aws_creds.secret_access_key(), "");
             },
             Err(e) => {
                 assert!(e.to_string().contains("IMDS"), "expected IMDS error but got: {e}");

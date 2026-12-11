@@ -65,7 +65,7 @@ mod tests {
             let mut buf = Vec::new();
             let err = write_line(&mut buf, b"", Path::new(path)).unwrap_err();
             assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
-            assert!(buf.is_empty());
+            assert_eq!(buf, [] as [u8; 0]);
         }
     }
 

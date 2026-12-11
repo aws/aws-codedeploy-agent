@@ -641,3 +641,40 @@ fn range_that_keeps_failing_gives_up_after_three_attempts() {
         assert!(attempts <= 4, "range {range:?} requested {attempts} times");
     }
 }
+
+#[test]
+fn wire_log_records_request_and_response_with_authorization_redacted() {
+    let body = object_bytes(1024);
+    let server = FakeS3::start(body.clone(), "wired", ServerMode::Ranges);
+    let log_dir = tempfile::TempDir::new().unwrap();
+    let config = S3ClientConfig {
+        endpoint_override: Some(server.uri.clone()),
+        wire_log: Some((log_dir.path().to_path_buf(), "codedeploy-agent".into())),
+        ..Default::default()
+    };
+    let client = S3Client::new(test_credentials(), &config).expect("build S3 client");
+
+    let dir = tempfile::TempDir::new().unwrap();
+    let dest = dir.path().join("wired.zip");
+    client.download_to_file("bucket", "wired.zip", None, &dest).expect("download");
+    assert_eq!(std::fs::read(&dest).unwrap(), body);
+
+    let wire_log = log_dir.path().join("codedeploy-agent.aws_wire.log");
+    let content = std::fs::read_to_string(&wire_log).expect("wire log must be written");
+    assert!(
+        content.contains("opening connection: GET ") && content.contains("/bucket/wired.zip"),
+        "request line missing from wire log: {content}"
+    );
+    assert!(
+        content.contains("<- response status: 200"),
+        "response status missing from wire log: {content}"
+    );
+    assert!(
+        content.to_ascii_lowercase().contains("-> authorization: <redacted>"),
+        "Authorization header must be logged redacted: {content}"
+    );
+    assert!(
+        !content.contains("Signature="),
+        "the SigV4 signature must never reach the wire log"
+    );
+}

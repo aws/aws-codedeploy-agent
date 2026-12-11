@@ -381,6 +381,8 @@ fn run(command: &Command, config_file: Option<&Path>) {
 
     // Tighten the default umask to 0027: agent files/dirs created without an
     // explicit mode land at 0640 / 0750, and adm-group ops users can still tail.
+    // The worker process and `deploy-local` reset it to 0o022 before installing
+    // customer bundles (see worker::run and run_deploy_local).
     #[cfg(unix)]
     {
         use nix::sys::stat::{Mode, umask};
@@ -767,6 +769,11 @@ fn run_deploy_local(
     use codedeploy_agent::deployment_specification::types::{
         DeploymentSpec, RevisionLocation, RevisionSource,
     };
+
+    // Same umask as a service deployment in the worker, so directories created
+    // at the destination are 0755 rather than 0750.
+    #[cfg(unix)]
+    codedeploy_agent::daemon::worker::reset_umask_for_customer_files();
 
     // `--application-name` defaults to the bundle location.
     let application_name = application_name.unwrap_or(location).to_string();

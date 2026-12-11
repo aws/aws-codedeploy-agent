@@ -193,7 +193,7 @@ mod tests {
         let content = fs::read_to_string(&path).unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&content).unwrap();
         assert_eq!(parsed["port"], 12345);
-        assert!(!parsed["token"].as_str().unwrap().is_empty());
+        assert_ne!(parsed["token"].as_str().unwrap(), "");
         assert!(auth.validate(parsed["token"].as_str().unwrap()));
     }
 

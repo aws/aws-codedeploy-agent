@@ -745,7 +745,7 @@ hooks:
         )
         .unwrap();
         let result = he.execute().unwrap();
-        assert!(result.is_empty());
+        assert_eq!(result, [] as [std::string::String; 0]);
     }
 
     #[test]

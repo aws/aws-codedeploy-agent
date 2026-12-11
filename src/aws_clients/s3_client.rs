@@ -295,10 +295,19 @@ impl S3ClientConfig {
     }
 }
 
+/// Whether `bucket` is an access point ARN, such as an S3 on Outposts access
+/// point. The SDK rejects path-style addressing for these.
+fn is_arn_bucket(bucket: &str) -> bool {
+    bucket.starts_with("arn:")
+}
+
 #[derive(Debug)]
 pub struct S3Client {
     credentials: Credentials,
     inner: aws_sdk_s3::Client,
+    /// Client for ARN buckets: no forced path-style and no endpoint override,
+    /// so the SDK routes by the ARN.
+    arn_client: aws_sdk_s3::Client,
     runtime: tokio::runtime::Runtime,
     max_concurrency: usize,
     chunk_size: u64,
@@ -325,15 +334,24 @@ impl S3Client {
             tokio::runtime::Builder::new_current_thread().enable_all().build()?
         };
 
-        let inner = runtime.block_on(Self::build_client(&credentials, config))?;
+        let (inner, arn_client) = runtime.block_on(Self::build_clients(&credentials, config))?;
 
-        Ok(Self { credentials, inner, runtime, max_concurrency, chunk_size })
+        Ok(Self { credentials, inner, arn_client, runtime, max_concurrency, chunk_size })
     }
 
-    async fn build_client(
+    fn client_for(&self, bucket: &str) -> &aws_sdk_s3::Client {
+        if is_arn_bucket(bucket) {
+            &self.arn_client
+        } else {
+            &self.inner
+        }
+    }
+
+    /// Build the regular client and the ARN client from one SDK config.
+    async fn build_clients(
         credentials: &Credentials,
         config: &S3ClientConfig,
-    ) -> io::Result<aws_sdk_s3::Client> {
+    ) -> io::Result<(aws_sdk_s3::Client, aws_sdk_s3::Client)> {
         let mut config_loader = aws_config::from_env()
             .region(aws_sdk_s3::config::Region::new(credentials.region.clone()));
 
@@ -381,11 +399,7 @@ impl S3Client {
 
         let sdk_config = config_loader.load().await;
 
-        let mut s3_config = aws_sdk_s3::config::Builder::from(&sdk_config).force_path_style(true);
-
-        if let Some(endpoint) = config.resolve_endpoint(&credentials.region) {
-            s3_config = s3_config.endpoint_url(endpoint);
-        }
+        let mut s3_config = aws_sdk_s3::config::Builder::from(&sdk_config);
 
         // When `:log_aws_wire:` is enabled, attach the wire-trace interceptor so
         // every S3 request/response is appended to the restricted wire log. A
@@ -411,7 +425,19 @@ impl S3Client {
         // clients. The SDK additionally auto-detects the HTTP_PROXY/HTTPS_PROXY
         // env vars when no `proxy_uri` is set.
 
-        Ok(aws_sdk_s3::Client::from_conf(s3_config.build()))
+        // S3 on Outposts has no FIPS endpoint, so the SDK rejects an Outposts
+        // ARN when FIPS is on.
+        let arn_config = s3_config.clone().use_fips(config.use_fips);
+
+        s3_config = s3_config.force_path_style(true);
+        if let Some(endpoint) = config.resolve_endpoint(&credentials.region) {
+            s3_config = s3_config.endpoint_url(endpoint);
+        }
+
+        Ok((
+            aws_sdk_s3::Client::from_conf(s3_config.build()),
+            aws_sdk_s3::Client::from_conf(arn_config.build()),
+        ))
     }
 
     /// Download an S3 object to a local file and return its `ETag` (quotes
@@ -469,7 +495,7 @@ impl S3Client {
         dest: &Path,
     ) -> io::Result<Option<String>> {
         let resp = self
-            .inner
+            .client_for(bucket)
             .get_object()
             .bucket(bucket)
             .key(key)
@@ -497,22 +523,23 @@ impl S3Client {
         version: Option<&str>,
         dest: &Path,
     ) -> Result<Option<String>, RangedDownloadError> {
-        let first = ranged_get(&self.inner, bucket, key, version, None, 0, self.chunk_size)
-            .send()
-            .await
-            .map_err(|e| {
-                if range_unsupported(&s3_error_code(&e), http_status(&e)) {
-                    RangedDownloadError::Unsupported(s3_error_code(&e))
-                } else {
-                    RangedDownloadError::Failed(io::Error::other(format_s3_get_object_error(
-                        &e,
-                        bucket,
-                        key,
-                        version,
-                        Some(0),
-                    )))
-                }
-            })?;
+        let first =
+            ranged_get(self.client_for(bucket), bucket, key, version, None, 0, self.chunk_size)
+                .send()
+                .await
+                .map_err(|e| {
+                    if range_unsupported(&s3_error_code(&e), http_status(&e)) {
+                        RangedDownloadError::Unsupported(s3_error_code(&e))
+                    } else {
+                        RangedDownloadError::Failed(io::Error::other(format_s3_get_object_error(
+                            &e,
+                            bucket,
+                            key,
+                            version,
+                            Some(0),
+                        )))
+                    }
+                })?;
 
         // The quoted ETag goes back out as If-Match; callers get it unquoted.
         let raw_etag = first.e_tag().map(str::to_string);
@@ -575,7 +602,7 @@ impl S3Client {
         file.set_len(total)?;
 
         let job = Arc::new(RangeJob {
-            client: self.inner.clone(),
+            client: self.client_for(bucket).clone(),
             bucket: bucket.to_string(),
             key: key.to_string(),
             version: version.map(str::to_string),
@@ -1016,6 +1043,132 @@ mod tests {
         assert_eq!(config.resolve_endpoint("us-east-1"), None);
     }
 
+    const OUTPOSTS_ALIAS: &str = "test-accessp-o0b1d075431d83bebde8xz5w8ijx1qzlbp3i3kuse10--op-s3";
+    const OUTPOSTS_ARN: &str = "arn:aws:s3-outposts:us-east-1:123456789012:outpost/op-01234567890123456/accesspoint/reports";
+
+    /// Records the request URL without its query and stops the request before
+    /// it is signed.
+    #[derive(Debug, Clone, Default)]
+    struct CaptureUrl(Arc<std::sync::Mutex<Option<String>>>);
+
+    impl aws_sdk_s3::config::Intercept for CaptureUrl {
+        fn name(&self) -> &'static str {
+            "CaptureUrl"
+        }
+
+        fn read_before_signing(
+            &self,
+            context: &aws_sdk_s3::config::interceptors::BeforeTransmitInterceptorContextRef<'_>,
+            _runtime_components: &aws_sdk_s3::config::RuntimeComponents,
+            _cfg: &mut aws_sdk_s3::config::ConfigBag,
+        ) -> Result<(), aws_sdk_s3::error::BoxError> {
+            let uri = context.request().uri();
+            *self.0.lock().unwrap() = Some(uri.split('?').next().unwrap_or(uri).to_string());
+            Err("stopped before signing".into())
+        }
+    }
+
+    /// The URL a `GetObject` for `bucket` is sent to, or the SDK's error.
+    fn get_object_url(config: &S3ClientConfig, bucket: &str) -> Result<String, String> {
+        let credentials = Credentials {
+            mode: CredentialMode::IamUser {
+                access_key_id: "AKIDEXAMPLE".to_string(),
+                secret_access_key: "secret".to_string(),
+            },
+            ..test_credentials()
+        };
+        let client = S3Client::new(credentials, config).unwrap();
+        let capture = CaptureUrl::default();
+        let result = client.runtime.block_on(
+            client
+                .client_for(bucket)
+                .get_object()
+                .bucket(bucket)
+                .key("bundle.zip")
+                .customize()
+                .interceptor(capture.clone())
+                .send(),
+        );
+        let url = capture.0.lock().unwrap().clone();
+        url.ok_or_else(|| {
+            format!("{}", aws_sdk_s3::error::DisplayErrorContext(result.unwrap_err()))
+        })
+    }
+
+    #[test]
+    fn regular_bucket_uses_path_style() {
+        let url = get_object_url(&S3ClientConfig::default(), "my-bucket").unwrap();
+        assert_eq!(url, "https://s3.us-east-1.amazonaws.com/my-bucket/bundle.zip");
+    }
+
+    #[test]
+    fn regular_bucket_uses_endpoint_override() {
+        let config = S3ClientConfig {
+            endpoint_override: Some("https://s3.custom.example.com".into()),
+            ..Default::default()
+        };
+        let url = get_object_url(&config, "my-bucket").unwrap();
+        assert_eq!(url, "https://s3.custom.example.com/my-bucket/bundle.zip");
+    }
+
+    #[test]
+    fn outposts_alias_routes_to_outposts_endpoint() {
+        let url = get_object_url(&S3ClientConfig::default(), OUTPOSTS_ALIAS).unwrap();
+        assert_eq!(
+            url,
+            format!(
+                "https://{OUTPOSTS_ALIAS}.op-0b1d075431d83bebd.s3-outposts.us-east-1.amazonaws.com/bundle.zip"
+            )
+        );
+    }
+
+    #[test]
+    fn outposts_alias_ignores_endpoint_override() {
+        let config = S3ClientConfig {
+            endpoint_override: Some("https://s3.custom.example.com".into()),
+            ..Default::default()
+        };
+        let url = get_object_url(&config, OUTPOSTS_ALIAS).unwrap();
+        assert!(url.contains(".s3-outposts.us-east-1.amazonaws.com/"), "got {url}");
+    }
+
+    #[test]
+    fn outposts_arn_routes_to_outposts_endpoint() {
+        let url = get_object_url(&S3ClientConfig::default(), OUTPOSTS_ARN).unwrap();
+        assert_eq!(
+            url,
+            "https://reports-123456789012.op-01234567890123456.s3-outposts.us-east-1.amazonaws.com/bundle.zip"
+        );
+    }
+
+    #[test]
+    fn outposts_arn_ignores_endpoint_override() {
+        let config = S3ClientConfig {
+            endpoint_override: Some("https://s3.custom.example.com".into()),
+            ..Default::default()
+        };
+        let url = get_object_url(&config, OUTPOSTS_ARN).unwrap();
+        assert_eq!(
+            url,
+            "https://reports-123456789012.op-01234567890123456.s3-outposts.us-east-1.amazonaws.com/bundle.zip"
+        );
+    }
+
+    #[test]
+    fn outposts_arn_is_rejected_with_fips() {
+        let config = S3ClientConfig { use_fips: true, ..Default::default() };
+        let err = get_object_url(&config, OUTPOSTS_ARN).unwrap_err();
+        assert!(err.contains("S3 Outposts does not support FIPS"), "got {err}");
+    }
+
+    #[test]
+    fn arn_buckets_are_detected() {
+        assert!(is_arn_bucket(OUTPOSTS_ARN));
+        assert!(is_arn_bucket("arn:aws:s3:us-east-1:123456789012:accesspoint/reports"));
+        assert!(!is_arn_bucket(OUTPOSTS_ALIAS));
+        assert!(!is_arn_bucket("my-bucket"));
+    }
+
     #[tokio::test]
     async fn stream_body_at_writes_content() {
         let dir = tempfile::TempDir::new().unwrap();
@@ -1075,8 +1228,8 @@ mod tests {
 
     #[test]
     fn plan_ranges_nothing_left() {
-        assert!(plan_ranges(20, 20, 8).is_empty());
-        assert!(plan_ranges(25, 20, 8).is_empty());
+        assert_eq!(plan_ranges(20, 20, 8), [] as [(u64, u64); 0]);
+        assert_eq!(plan_ranges(25, 20, 8), [] as [(u64, u64); 0]);
     }
 
     #[test]

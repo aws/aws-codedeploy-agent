@@ -129,8 +129,29 @@
                       Impersonate="no"
                       Return="check" />
 
+        <!-- Make Administrators the owner of the install root and of bin, so
+             that only Administrators and SYSTEM can change their ACLs. One
+             action per folder, because icacls takes one name per call. No /T,
+             so icacls does not follow junctions under the tree. The SID, not
+             the name, so the owner does not depend on the host language. Runs
+             after the restamp, as LocalSystem, and is skipped on uninstall. -->
+        <CustomAction Id="ResetInstallRootOwner"
+                      Directory="INSTALLDIR"
+                      ExeCommand="&quot;[SystemFolder]icacls.exe&quot; &quot;[INSTALLDIR].&quot; /setowner *S-1-5-32-544"
+                      Execute="deferred"
+                      Impersonate="no"
+                      Return="check" />
+        <CustomAction Id="ResetBinDirOwner"
+                      Directory="BinDir"
+                      ExeCommand="&quot;[SystemFolder]icacls.exe&quot; &quot;[BinDir].&quot; /setowner *S-1-5-32-544"
+                      Execute="deferred"
+                      Impersonate="no"
+                      Return="check" />
+
         <InstallExecuteSequence>
             <Custom Action="RestampInstallTreeAcl" After="DuplicateFiles">NOT REMOVE</Custom>
+            <Custom Action="ResetInstallRootOwner" After="RestampInstallTreeAcl">NOT REMOVE</Custom>
+            <Custom Action="ResetBinDirOwner" After="ResetInstallRootOwner">NOT REMOVE</Custom>
         </InstallExecuteSequence>
     </Product>
 </Wix>

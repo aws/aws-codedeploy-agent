@@ -23,14 +23,15 @@ use crate::host_command::commands::hook::HookMapping;
 use crate::runtime::FileBasedDeploymentTracker;
 use crate::system::SystemFileOperations;
 
-/// Reset the worker's process umask to the standard `0o022` before customer
-/// bundle extraction.
+/// Reset the process umask to the standard `0o022` before any customer bundle
+/// extraction or install. Called by the worker and by `deploy-local`.
 ///
 /// Customer archive entries with no stored Unix mode (e.g. Windows/FAT zips)
-/// take the umask default; `0o022` lands them at 0644 so the service user can
-/// read them. Agent files set explicit modes and are unaffected.
+/// take the umask default, and so do directories created at the destination;
+/// `0o022` lands them at 0644 and 0755 so the service user can read them.
+/// Agent files set explicit modes and are unaffected.
 #[cfg(unix)]
-fn reset_umask_for_customer_files() {
+pub fn reset_umask_for_customer_files() {
     use nix::sys::stat::{Mode, umask};
     umask(Mode::from_bits_truncate(0o022));
 }

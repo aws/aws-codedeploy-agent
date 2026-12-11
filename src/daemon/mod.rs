@@ -19,9 +19,8 @@ pub fn default_pid_dir() -> std::path::PathBuf {
     crate::paths::pid_dir()
 }
 /// PID file name (`<program_name>.pid`), so operators and tooling that look for
-/// `codedeploy-agent.pid` under the PID dir keep working. No separate flock lock
-/// file is created — single-instance is enforced by the service manager plus PID
-/// liveness.
+/// `codedeploy-agent.pid` under the PID dir keep working. A running master also
+/// holds an exclusive lock on `codedeploy-agent.pid.lock`.
 pub const DEFAULT_PID_FILE: &str = "codedeploy-agent.pid";
 
 /// Default timeout for graceful shutdown (seconds).
