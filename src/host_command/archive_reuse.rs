@@ -569,4 +569,71 @@ mod tests {
     fn marker_values_are_distinguishable() {
         assert_ne!(SOURCE_ARCHIVE_REUSE, SOURCE_DOWNLOADED);
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn source_archive_resolving_outside_the_group_is_rejected() {
+        let dir = TempDir::new().unwrap();
+        let a = archives(&dir);
+        // A real archive outside the deployment group, reached through a symlink.
+        let outside = dir.path().join("elsewhere");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("appspec.yml"), "version: 0.0\n").unwrap();
+        let source = a.archive_dir("dg-1", "d-PREV");
+        fs::create_dir_all(source.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&outside, &source).unwrap();
+
+        let err = reuse_archive(&a, "dg-1", "d-PREV", "d-NEW", "appspec.yml").unwrap_err();
+        assert!(err.to_string().contains("resolves outside"), "got: {err}");
+        assert!(
+            !a.archive_dir("dg-1", "d-NEW").exists(),
+            "must reject before copying anything to the destination"
+        );
+    }
+
+    #[tracing_test::traced_test]
+    #[test]
+    fn failed_copy_tears_down_the_partial_destination() {
+        let dir = TempDir::new().unwrap();
+        let a = archives(&dir);
+        seed_source(&a, "dg-1", "d-PREV");
+        // A directory where the bundle should be: the archive copies, then the
+        // bundle hard link fails (directories cannot be hard linked).
+        let source_bundle = a.artifact_bundle_path("dg-1", "d-PREV");
+        fs::remove_file(&source_bundle).unwrap();
+        fs::create_dir_all(&source_bundle).unwrap();
+
+        assert!(reuse_archive(&a, "dg-1", "d-PREV", "d-NEW", "appspec.yml").is_err());
+
+        assert!(
+            !a.archive_dir("dg-1", "d-NEW").exists(),
+            "a partial archive must not be left for the download fallback"
+        );
+        assert!(!a.artifact_bundle_path("dg-1", "d-NEW").exists());
+        assert!(logs_contain("Archive reuse failed, discarding partial state"));
+    }
+
+    #[tracing_test::traced_test]
+    #[test]
+    fn unreadable_bundle_etag_marker_does_not_fail_reuse() {
+        let dir = TempDir::new().unwrap();
+        let a = archives(&dir);
+        seed_source(&a, "dg-1", "d-SRC");
+        // A marker that cannot be copied (a directory, not a file).
+        fs::create_dir_all(
+            a.deployment_root_dir("dg-1", "d-SRC")
+                .join(crate::host_command::BUNDLE_ETAG_FILE),
+        )
+        .unwrap();
+
+        reuse_archive(&a, "dg-1", "d-SRC", "d-DEST", "appspec.yml").unwrap();
+
+        assert!(a.archive_dir("dg-1", "d-DEST").join("appspec.yml").exists());
+        assert!(
+            !a.deployment_root_dir("dg-1", "d-DEST")
+                .join(crate::host_command::BUNDLE_ETAG_FILE)
+                .exists()
+        );
+        assert!(logs_contain("Failed to carry the bundle ETag forward to the reused deployment"));
+    }
 }
