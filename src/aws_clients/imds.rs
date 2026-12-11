@@ -57,8 +57,8 @@ mod tests {
         let result = fetch_credentials();
         match &result {
             Ok(creds) => {
-                assert!(!creds.access_key_id().is_empty());
-                assert!(!creds.secret_access_key().is_empty());
+                assert_ne!(creds.access_key_id(), "");
+                assert_ne!(creds.secret_access_key(), "");
             },
             Err(e) => {
                 assert!(e.to_string().contains("unavailable") || e.to_string().contains("IMDS"));

@@ -252,7 +252,7 @@ mod tests {
 
         for err in errors {
             let display = format!("{err}");
-            assert!(!display.is_empty());
+            assert_ne!(display, "");
         }
     }
 
@@ -294,7 +294,7 @@ mod tests {
         for err in errors {
             let msg = err.to_string();
             assert!(msg.contains("deployment failed"));
-            assert!(!msg.is_empty());
+            assert_ne!(msg, "");
         }
     }
 }

@@ -142,7 +142,7 @@ mod tests {
         let yaml = "version: 0.0\nos: linux\nhooks:\n  ApplicationStop:\n    - location: stop.sh\n      timeout: 300\n";
         let spec = AppSpec::parse(yaml).unwrap();
         let scripts = spec.hooks().get("ApplicationStop");
-        assert!(!scripts.is_empty());
+        assert_ne!(scripts, []);
 
         // Test location() and timeout() accessors
         let script = &scripts[0];
@@ -155,7 +155,7 @@ mod tests {
         let yaml = "version: 0.0\nos: linux\nhooks:\n  ApplicationStop: []\n";
         let spec = AppSpec::parse(yaml).unwrap();
         let scripts = spec.hooks().get("ApplicationStop");
-        assert!(scripts.is_empty());
+        assert_eq!(scripts, []);
     }
 
     #[test]

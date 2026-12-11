@@ -236,7 +236,7 @@ mod tests {
 
         let log = ScriptRunLog::open(&path).unwrap();
         assert!(path.exists());
-        assert!(log.entries().is_empty());
+        assert_eq!(log.entries(), [] as [std::string::String; 0]);
     }
 
     #[cfg(unix)]
@@ -295,7 +295,7 @@ mod tests {
     #[test]
     fn in_memory_has_no_file() {
         let log = ScriptRunLog::in_memory();
-        assert!(log.entries().is_empty());
+        assert_eq!(log.entries(), [] as [std::string::String; 0]);
     }
 
     #[test]

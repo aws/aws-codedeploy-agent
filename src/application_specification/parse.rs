@@ -211,11 +211,11 @@ mod tests {
         let yaml = "version: 0.0\nos: linux\nhooks:\n  ApplicationStop:\n    - location: scripts/stop.sh\n  BeforeInstall:\n    - location: scripts/before_install.sh\n  AfterInstall:\n    - location: scripts/after_install.sh\n  ApplicationStart:\n    - location: scripts/start.sh\n  ValidateService:\n    - location: scripts/validate.sh\n";
         let spec = AppSpec::parse(yaml).unwrap();
         let hooks = spec.hooks();
-        assert!(!hooks.get("ApplicationStop").is_empty());
-        assert!(!hooks.get("BeforeInstall").is_empty());
-        assert!(!hooks.get("AfterInstall").is_empty());
-        assert!(!hooks.get("ApplicationStart").is_empty());
-        assert!(!hooks.get("ValidateService").is_empty());
+        assert_ne!(hooks.get("ApplicationStop"), []);
+        assert_ne!(hooks.get("BeforeInstall"), []);
+        assert_ne!(hooks.get("AfterInstall"), []);
+        assert_ne!(hooks.get("ApplicationStart"), []);
+        assert_ne!(hooks.get("ValidateService"), []);
     }
 
     #[test]
@@ -937,10 +937,10 @@ mod tests {
         let yaml = "version: 0.0\nos: linux\nhooks:\n  BeforeBlockTraffic:\n    - location: before_block.sh\n  AfterBlockTraffic:\n    - location: after_block.sh\n  BeforeAllowTraffic:\n    - location: before_allow.sh\n  AfterAllowTraffic:\n    - location: after_allow.sh\n";
         let spec = AppSpec::parse(yaml).unwrap();
         let hooks = spec.hooks();
-        assert!(!hooks.get("BeforeBlockTraffic").is_empty());
-        assert!(!hooks.get("AfterBlockTraffic").is_empty());
-        assert!(!hooks.get("BeforeAllowTraffic").is_empty());
-        assert!(!hooks.get("AfterAllowTraffic").is_empty());
+        assert_ne!(hooks.get("BeforeBlockTraffic"), []);
+        assert_ne!(hooks.get("AfterBlockTraffic"), []);
+        assert_ne!(hooks.get("BeforeAllowTraffic"), []);
+        assert_ne!(hooks.get("AfterAllowTraffic"), []);
     }
 
     #[test]

@@ -65,7 +65,7 @@ mod tests {
             buf.push(format!("line{i}\n"));
         }
         let result = buf.into_vec();
-        assert!(!result.is_empty());
+        assert_ne!(result, [] as [std::string::String; 0]);
         assert!(result.len() < 300);
     }
 }

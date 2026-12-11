@@ -73,7 +73,7 @@ mod tests {
         cmd.execute(&mut cleanup).unwrap();
 
         assert!(dir.is_dir());
-        assert!(cleanup.is_empty());
+        assert_eq!(cleanup, [] as [u8; 0]);
 
         fs::remove_dir(&dir).ok();
     }
@@ -87,7 +87,7 @@ mod tests {
         let cmd = MakeDirectoryCommand::new(path.clone());
         let mut cleanup = Vec::new();
         assert!(cmd.execute(&mut cleanup).is_err());
-        assert!(cleanup.is_empty());
+        assert_eq!(cleanup, [] as [u8; 0]);
 
         fs::remove_file(&path).ok();
     }
@@ -104,7 +104,7 @@ mod tests {
         let cmd = MakeDirectoryCommand::new(link.clone());
         let mut cleanup = Vec::new();
         cmd.execute(&mut cleanup).unwrap();
-        assert!(cleanup.is_empty());
+        assert_eq!(cleanup, [] as [u8; 0]);
 
         fs::remove_file(&link).ok();
         fs::remove_dir(&target).ok();

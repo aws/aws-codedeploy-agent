@@ -587,7 +587,7 @@ mod tests {
 
         stream_to_log(Some(std::io::Cursor::new(Vec::new())), &log, "[stdout]").await;
 
-        assert!(log.lock().unwrap().entries().is_empty());
+        assert_eq!(log.lock().unwrap().entries(), [] as [std::string::String; 0]);
     }
 
     // --- build_command ---

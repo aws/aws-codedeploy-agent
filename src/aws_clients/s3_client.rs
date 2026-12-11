@@ -1228,8 +1228,8 @@ mod tests {
 
     #[test]
     fn plan_ranges_nothing_left() {
-        assert!(plan_ranges(20, 20, 8).is_empty());
-        assert!(plan_ranges(25, 20, 8).is_empty());
+        assert_eq!(plan_ranges(20, 20, 8), [] as [(u64, u64); 0]);
+        assert_eq!(plan_ranges(25, 20, 8), [] as [(u64, u64); 0]);
     }
 
     #[test]
